@@ -9,7 +9,10 @@ const GEMINI_MODEL = "gemini-1.5-flash";
 
 function tryJson(s) { try { return JSON.parse(s); } catch { return null; } }
 function guessMime(url) {
-  const u = url.toLowerCase();
+  const inline = /^data:(image\/(?:png|jpeg|webp|gif))\s*[;,]/i.exec(url);
+  if (inline) return inline[1].toLowerCase();
+  if (!/^https?:\/\//i.test(url)) return "image/jpeg";
+  const u = url.split(/[?#]/, 1)[0].toLowerCase();
   if (u.endsWith(".png")) return "image/png";
   if (u.endsWith(".webp")) return "image/webp";
   if (u.endsWith(".gif")) return "image/gif";
@@ -25,6 +28,12 @@ export async function POST(req) {
     if (!image) return NextResponse.json({ error: "Missing 'image' (data URL or https URL)" }, { status: 400 });
     if (process.env.PROXY_SECRET && secret !== process.env.PROXY_SECRET) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    // Inline image data must have a usable Base64 payload and a supported type.
+    if (typeof image !== "string" || !image.trim() ||
+        (/^data:/i.test(image) && !/^data:image\/(?:png|jpeg|webp|gif)(?:;[^;,]+)*;base64,[A-Za-z0-9+/]+={0,2}$/i.test(image))) {
+      return NextResponse.json({ error: "Invalid or unsupported image data URL" }, { status: 400 });
     }
 
     const prompt =
@@ -63,9 +72,9 @@ export async function POST(req) {
 
       const parts = [{ text: prompt }];
       parts.push(
-        image.startsWith("http")
+        /^https?:\/\//i.test(image)
           ? { fileData: { mimeType: guessMime(image), fileUri: image } }
-          : { inlineData: { mimeType: "image/jpeg", data: image.split(",").pop() || image } }
+          : { inlineData: { mimeType: guessMime(image), data: image.split(",").pop() || image } }
       );
 
       const res = await model.generateContent({ contents: [{ role: "user", parts }] });
