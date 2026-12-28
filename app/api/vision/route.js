@@ -1,4 +1,5 @@
 import { authorizePaidRequest, readPaidJson } from "../../../lib/paid-security.mjs";
+import { prepareVisionImage } from "../../../lib/vision-image.mjs";
 import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
@@ -8,24 +9,22 @@ const OPENAI_MODEL = "gpt-4o-mini";
 const GEMINI_MODEL = "gemini-1.5-flash";
 
 function tryJson(s) { try { return JSON.parse(s); } catch { return null; } }
-function guessMime(url) {
-  const u = url.toLowerCase();
-  if (u.endsWith(".png")) return "image/png";
-  if (u.endsWith(".webp")) return "image/webp";
-  if (u.endsWith(".gif")) return "image/gif";
-  return "image/jpeg";
-}
-
 export async function POST(req) {
   const denied = await authorizePaidRequest(req); if (denied) return denied;
   try {
     const body = await readPaidJson(req, 8_000_000);
-    const { image, question, detail = "auto", expectJson = true, secret } = body || {};
+    const { image: rawImage, question, detail = "auto", expectJson = true, secret } = body || {};
 
-    if (!image) return NextResponse.json({ error: "Missing 'image' (data URL or https URL)" }, { status: 400 });
+    if (!rawImage) return NextResponse.json({ error: "Missing 'image' (data URL or https URL)" }, { status: 400 });
     if (process.env.PROXY_SECRET && secret !== process.env.PROXY_SECRET) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    const prepared = prepareVisionImage(rawImage);
+    if (!prepared) {
+      return NextResponse.json({ error: "Invalid or unsupported image data URL" }, { status: 400 });
+    }
+    const { image, part } = prepared;
 
     const prompt =
       question ||
@@ -61,12 +60,7 @@ export async function POST(req) {
       const genAI = new GoogleGenerativeAI(process.env.GOOGLE_API_KEY || "");
       const model = genAI.getGenerativeModel({ model: GEMINI_MODEL, generationConfig: { maxOutputTokens: 1024 } });
 
-      const parts = [{ text: prompt }];
-      parts.push(
-        image.startsWith("http")
-          ? { fileData: { mimeType: guessMime(image), fileUri: image } }
-          : { inlineData: { mimeType: "image/jpeg", data: image.split(",").pop() || image } }
-      );
+      const parts = [{ text: prompt }, part];
 
       const res = await model.generateContent({ contents: [{ role: "user", parts }] });
       const text = res?.response?.text?.() || "";
